@@ -8,7 +8,8 @@ import StepAudience from '../../components/exams/ExamWizard/StepAudience';
 import StepScheduling from '../../components/exams/ExamWizard/StepScheduling';
 import StepContent from '../../components/exams/ExamWizard/StepContent';
 import StepQuestions from '../../components/exams/ExamWizard/StepQuestions';
-import { toLocalDatetimeInputString, toUtcIsoString } from '../../utils/dateUtils';
+import { toUtcIsoString } from '../../utils/dateUtils';
+import { buildExamFormDataFromSource, createDefaultExamFormData } from '../../utils/examFormState';
 
 const CreateExam = () => {
     const navigate = useNavigate();
@@ -21,26 +22,7 @@ const CreateExam = () => {
     const [loading, setLoading] = useState(false);
     const [subjects, setSubjects] = useState([]);
 
-    const [formData, setFormData] = useState({
-        title: '',
-        instructions: '',
-        subject: '',
-        section: '',
-        patternType: '', // 1-6
-        language: 'English',
-        duration: 60,
-        scopes: {
-            classes: [],
-            medium: ['English'], // Default
-            schools: ['Global'] // Default
-        },
-        startTime: '',
-        patternSourceUrl: '',
-        questions: [],
-        // Internal tracking
-        parentExamId: null,
-        version: 1,
-    });
+    const [formData, setFormData] = useState(createDefaultExamFormData);
 
     useEffect(() => {
         fetchSubjects();
@@ -73,24 +55,7 @@ const CreateExam = () => {
     const fetchSourceExam = async (id, isEditMode) => {
         try {
             const exam = await examService.getExamById(id);
-            // Populate form data
-            setFormData({
-                title: isEditMode ? exam.title : `${exam.title} (v${(exam.version || 1) + 1})`,
-                instructions: exam.instructions || '',
-                subject: exam.subject?._id || exam.subject, // Handle populated
-                section: exam.section,
-                patternType: exam.patternType,
-                language: 'English', // Default or fetch if exists
-                duration: exam.duration,
-                scopes: exam.scopes || { classes: [], medium: [], schools: [] },
-                startTime: toLocalDatetimeInputString(exam.startTime), // Convert UTC ISO to local YYYY-MM-DDTHH:mm for edit
-                patternSourceUrl: exam.patternSourceUrl,
-                videoMetadata: exam.videoMetadata || null,
-                questions: exam.questions || [],
-                parentExamId: isEditMode ? null : exam._id, // Only for versioning
-                version: isEditMode ? exam.version : (exam.version || 1) + 1,
-                attemptCount: exam.attemptCount || 0 // Set from API
-            });
+            setFormData(buildExamFormDataFromSource(exam, isEditMode));
         } catch (err) {
             console.error("Failed to load source exam", err);
         }

@@ -6,6 +6,7 @@ import MonthGroupedExams from './MonthGroupedExams';
 import { examService } from '../../api/examService';
 import { useAuth } from '../../context/AuthContext';
 import client from '../../api/client';
+import { matchesISTDateFilter } from '../../utils/dateUtils';
 
 
 const ExamsList = () => {
@@ -126,11 +127,9 @@ const ExamsList = () => {
             if (!exam.title.toLowerCase().includes(filters.search.toLowerCase())) return false;
         }
 
-        // 9. Date Filter
+        // 9. Date Filter (Asia/Kolkata IST)
         if (filters.date) {
-            const examDate = new Date(exam.startTime || exam.createdAt).toDateString();
-            const filterDate = new Date(filters.date).toDateString();
-            if (examDate !== filterDate) return false;
+            if (!matchesISTDateFilter(exam.startTime || exam.createdAt, filters.date)) return false;
         }
 
         return true;

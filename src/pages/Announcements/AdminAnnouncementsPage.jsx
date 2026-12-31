@@ -1,12 +1,28 @@
 import React, { useState, useEffect } from 'react';
 import client from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { toUtcIsoString, toLocalDatetimeInputString } from '../../utils/dateUtils';
+import {
+    DEFAULT_CLASS_OPTIONS,
+    extractIdString,
+    normalizeClassOption,
+    resolveSchoolAdminActiveSchool,
+    getTeacherAssignedSubjectOptions,
+    getTeacherAllowedClassOptions,
+    buildTargetAudiencePayload,
+    formatTargetAudienceDisplay,
+    extractApiErrorMessage
+} from '../../utils/announcementTargeting';
 import { Megaphone, Plus, FilePenLine, Trash2 } from 'lucide-react';
 
 const AdminAnnouncementsPage = () => {
     const { user } = useAuth();
+    const isTeacher = user?.role === 'Teacher';
+    const isSchoolAdmin = user?.role === 'School Admin';
+
     const [announcements, setAnnouncements] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [deleteError, setDeleteError] = useState('');
     const [showModal, setShowModal] = useState(false);
     const [editingId, setEditingId] = useState(null);
 
@@ -15,16 +31,20 @@ const AdminAnnouncementsPage = () => {
     const [liveSessions, setLiveSessions] = useState([]);
     const [subjects, setSubjects] = useState([]);
     const [schools, setSchools] = useState([]); // [NEW] Schools List
+    const [schoolsLoaded, setSchoolsLoaded] = useState(false);
 
-    // Form State
-    const [formData, setFormData] = useState({
+    const ownSchool = resolveSchoolAdminActiveSchool(user, schools, schoolsLoaded);
+    const availableSubjects = getTeacherAssignedSubjectOptions(user, subjects);
+
+    const createDefaultFormData = () => ({
         title: '',
         message: '', // Used for Description in Live Session
         priority: 'Normal',
-        targetType: 'Global', // Global, Class, Subject, School
+        expiresAt: '',
+        targetType: isSchoolAdmin ? 'School' : 'Global',
         targetClass: '',
         targetSubjectId: '',
-        targetSchoolId: '', // [NEW]
+        targetSchoolId: isSchoolAdmin ? (ownSchool?._id || '') : '',
         attachment: null, // New file attachment
         // Live Session Specifics
         platform: 'Zoom',
@@ -32,6 +52,13 @@ const AdminAnnouncementsPage = () => {
         startTime: '',
         endTime: ''
     });
+
+    // Form State
+    const [formData, setFormData] = useState(createDefaultFormData);
+
+    const allowedClassOptions = isTeacher
+        ? getTeacherAllowedClassOptions(user, formData.targetSubjectId)
+        : DEFAULT_CLASS_OPTIONS;
 
     useEffect(() => {
         fetchAnnouncements();
@@ -73,6 +100,7 @@ const AdminAnnouncementsPage = () => {
         try {
             const res = await client.get('/admin/schools');
             setSchools(res.data);
+            setSchoolsLoaded(true);
         } catch (err) {
             console.error("Error fetching schools", err);
         }
@@ -84,54 +112,40 @@ const AdminAnnouncementsPage = () => {
         }
     };
 
+    const handleSubjectChange = (newSubjectId) => {
+        if (!isTeacher) {
+            setFormData((prev) => ({ ...prev, targetSubjectId: newSubjectId }));
+            return;
+        }
+        const nextAllowedClasses = getTeacherAllowedClassOptions(user, newSubjectId).map(String);
+        setFormData((prev) => ({
+            ...prev,
+            targetSubjectId: newSubjectId,
+            targetClass: nextAllowedClasses.includes(normalizeClassOption(prev.targetClass))
+                ? prev.targetClass
+                : ''
+        }));
+    };
+
+    const resolveTargetAudiencePayload = () => {
+        const { payload, error } = buildTargetAudiencePayload({
+            user,
+            formData,
+            ownSchool,
+            activeTab
+        });
+        if (error) {
+            alert(error);
+            return null;
+        }
+        return payload;
+    };
+
     const handleSubmit = async (e) => {
         e.preventDefault();
 
-        const payloadTargetType = formData.targetType === 'Global' ? 'Global' :
-            (formData.targetClass ? 'Class' : 'Subject');
-
-        const targetAudience = {
-            type: payloadTargetType,
-            ...(formData.targetClass && { class: formData.targetClass }),
-            ...(formData.targetSubjectId && { subjectId: formData.targetSubjectId })
-        };
-
-        if (user.role === 'Teacher') {
-            targetAudience.type = 'Subject';
-        } else {
-            // Admin Logic
-            if (formData.targetType !== 'Global') {
-                if (formData.targetClass) {
-                    targetAudience.type = 'Class';
-                } else if (formData.targetSubjectId) {
-                    targetAudience.type = 'Subject';
-                } else if (formData.targetSchoolId) {
-                    targetAudience.type = 'School';
-                    targetAudience.schoolId = formData.targetSchoolId;
-                } else if (formData.targetType === 'Custom' || formData.targetType === 'School') {
-                    // Check specific types because 'Custom' is UI only, actual types are Class/Subject
-                    // But if 'School' was selected (mapped to Custom or standalone?)
-                    // Let's refine targetType logic.
-                    if (formData.targetType === 'School' && !formData.targetSchoolId) {
-                        return alert("Please select a School");
-                    }
-                    if (formData.targetType === 'School') {
-                        // Determine if schoolId is a valid ObjectId (hex string of 24 chars)
-                        // If it's not (meaning it's a dynamic school name string), we shouldn't send schoolId.
-                        // Instead, we might need to send a different field, or ideally, the backend should handle it.
-                        // The current backend Announcement model strictly requires an ObjectId ref for schoolId.
-                        // For a quick fix, let's create the School entry on the fly if it's dynamic, OR
-                        // since we can't easily change the backend schema without large refactors, let's check
-                        const isObjectId = /^[a-f\d]{24}$/i.test(formData.targetSchoolId);
-                        if (!isObjectId) {
-                            return alert(`Cannot target "${formData.targetSchoolId}" directly because it hasn't been officially registered in the School Registry yet. Please go to Schools -> Register it first.`);
-                        }
-                    }
-                    // Fallback check
-                    return alert("Please select a specific target (Class, Subject, or School)");
-                }
-            }
-        }
+        const targetAudience = resolveTargetAudiencePayload();
+        if (!targetAudience) return;
 
         try {
             if (activeTab === 'announcements') {
@@ -140,28 +154,18 @@ const AdminAnnouncementsPage = () => {
                 data.append('title', formData.title);
                 data.append('message', formData.message);
                 data.append('priority', formData.priority);
+                data.append('expiresAt', formData.expiresAt ? (toUtcIsoString(formData.expiresAt) || '') : '');
 
-                // Append nested object as JSON string or individual fields? 
-                // Mongoose/Express body parser might struggle with mixed FormData if not handled right.
-                // Safest to JSON stringify complex objects in FormData
-                // But typically express body-parser handles 'targetAudience[type]' syntax if strictly followed.
-                // However, our backend controller expects `req.body` to have `targetAudience` object.
-                // Let's use individual fields for simplicity if object fails, OR stringify.
-                // Let's try appending as object paths:
-                // Construct Target Audience for Payload
-                data.append('targetAudience[type]', formData.targetType); // Global or School
-                if (formData.targetClass) data.append('targetAudience[class]', formData.targetClass);
-                if (formData.targetSubjectId) data.append('targetAudience[subjectId]', formData.targetSubjectId);
-                if (formData.targetSchoolId) data.append('targetAudience[schoolId]', formData.targetSchoolId);
+                data.append('targetAudience[type]', targetAudience.type);
+                data.append('targetAudience[class]', targetAudience.class || '');
+                data.append('targetAudience[subjectId]', targetAudience.subjectId || '');
+                data.append('targetAudience[schoolId]', targetAudience.schoolId || '');
 
                 if (formData.attachment) {
                     data.append('attachment', formData.attachment);
                 }
 
                 if (editingId) {
-                    // Patch might need different handling if we want to replace file.
-                    // For now, simpler to just send fields.
-                    // NOTE: axios with FormData automatically sets Content-Type to multipart/form-data
                     await client.patch(`/announcements/${editingId}`, data);
                     alert('Announcement Updated!');
                 } else {
@@ -194,45 +198,59 @@ const AdminAnnouncementsPage = () => {
             closeModal();
         } catch (err) {
             console.error(err);
-            alert('Error saving: ' + (err.response?.data?.message || err.message));
+            alert('Error saving: ' + extractApiErrorMessage(err, 'Failed to save'));
         }
     };
 
     const handleDelete = async (id) => {
         if (!window.confirm('Are you sure you want to delete this announcement?')) return;
+        setDeleteError('');
         try {
             await client.delete(`/announcements/${id}`);
             alert('Announcement deleted');
             fetchAnnouncements();
         } catch (err) {
-            alert('Error deleting: ' + err.message);
+            console.error('Error deleting announcement:', err);
+            const errorMessage = extractApiErrorMessage(err, 'Failed to delete announcement');
+            setDeleteError(errorMessage);
+            alert('Error deleting: ' + errorMessage);
         }
     };
 
     const handleEdit = (item) => {
         setEditingId(item._id);
 
-        let visualTargetType = 'Global';
-        if (item.targetAudience.type !== 'Global') visualTargetType = 'Custom';
+        const isSchoolScoped = item.targetAudience?.type === 'School' || Boolean(item.targetAudience?.schoolId);
+        const visualTargetType = isSchoolAdmin ? 'School' : (isSchoolScoped ? 'School' : 'Global');
+        const normalizedClass = normalizeClassOption(item.targetAudience?.class);
+        const subjectId = extractIdString(item.targetAudience?.subjectId);
+        const schoolId = isSchoolAdmin
+            ? (ownSchool?._id || '')
+            : extractIdString(item.targetAudience?.schoolId);
 
         if (activeTab === 'announcements') {
             setFormData({
+                ...createDefaultFormData(),
                 title: item.title,
                 message: item.message,
-                priority: item.priority,
+                priority: item.priority || 'Normal',
+                expiresAt: item.expiresAt ? toLocalDatetimeInputString(item.expiresAt) : '',
                 targetType: visualTargetType,
-                targetClass: item.targetAudience.class || '',
-                targetSubjectId: item.targetAudience.subjectId?._id || item.targetAudience.subjectId || '',
-                targetSchoolId: item.targetAudience.schoolId?._id || item.targetAudience.schoolId || ''
+                targetClass: normalizedClass,
+                targetSubjectId: subjectId,
+                targetSchoolId: schoolId,
+                attachment: null
             });
         } else {
             // Live Session Edit
             setFormData({
+                ...createDefaultFormData(),
                 title: item.title,
                 message: item.description,
                 targetType: visualTargetType,
-                targetClass: item.targetAudience.class || '',
-                targetSubjectId: item.targetAudience.subjectId?._id || item.targetAudience.subjectId || '',
+                targetClass: normalizedClass,
+                targetSubjectId: subjectId,
+                targetSchoolId: schoolId,
                 platform: item.platform,
                 joinLink: item.joinLink,
                 startTime: item.startTime ? new Date(item.startTime).toISOString().slice(0, 16) : '',
@@ -242,23 +260,24 @@ const AdminAnnouncementsPage = () => {
         setShowModal(true);
     };
 
+    const openCreateModal = () => {
+        setEditingId(null);
+        setFormData(createDefaultFormData());
+        setShowModal(true);
+    };
+
     const closeModal = () => {
         setShowModal(false);
         setEditingId(null);
-        setFormData({
-            title: '', message: '', priority: 'Normal', targetType: 'Global', targetClass: '', targetSubjectId: '', targetSchoolId: '',
-            platform: 'Zoom', joinLink: '', startTime: '', endTime: ''
-        });
+        setFormData(createDefaultFormData());
     };
-
-    const isTeacher = user?.role === 'Teacher';
 
     return (
         <div className="space-y-6">
             <div className="flex justify-between items-center">
                 <h1 className="text-2xl font-bold text-gray-900">Communication Center</h1>
                 <button
-                    onClick={() => setShowModal(true)}
+                    onClick={openCreateModal}
                     className="flex items-center gap-2 px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition"
                 >
                     <Plus className="w-5 h-5" />
@@ -285,8 +304,24 @@ const AdminAnnouncementsPage = () => {
             {/* Content Area */}
             {activeTab === 'announcements' ? (
                 // EXISTING ANNOUNCEMENTS TABLE
-                <div className="bg-white rounded-lg shadow border border-gray-200 overflow-x-auto">
-                    <table className="min-w-full divide-y divide-gray-200">
+                <div className="space-y-3">
+                    {deleteError && (
+                        <div
+                            role="alert"
+                            className="flex items-center justify-between bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm"
+                        >
+                            <span>Error deleting announcement: {deleteError}</span>
+                            <button
+                                type="button"
+                                onClick={() => setDeleteError('')}
+                                className="text-red-500 hover:text-red-700 font-medium ml-4"
+                            >
+                                Dismiss
+                            </button>
+                        </div>
+                    )}
+                    <div className="bg-white rounded-lg shadow border border-gray-200 overflow-x-auto">
+                        <table className="min-w-full divide-y divide-gray-200">
                         <thead className="bg-gray-50">
                             <tr>
                                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
@@ -304,35 +339,38 @@ const AdminAnnouncementsPage = () => {
                                         {new Date(ann.createdAt).toLocaleDateString()}
                                     </td>
                                     <td className="px-6 py-4 text-sm font-medium text-gray-900">
-                                        {ann.title}
+                                        <div>{ann.title}</div>
+                                        {ann.expiresAt && (
+                                            <div className={`text-xs mt-0.5 ${new Date(ann.expiresAt) <= new Date() ? 'text-red-500 font-semibold' : 'text-gray-400'}`}>
+                                                {new Date(ann.expiresAt) <= new Date() ? 'Expired: ' : 'Expires: '}
+                                                {toLocalDatetimeInputString(ann.expiresAt).replace('T', ' ')} IST
+                                            </div>
+                                        )}
                                     </td>
                                     <td className="px-6 py-4 text-sm text-gray-500">
-                                        <span className="bg-gray-100 px-2 py-1 rounded text-xs font-semibold flex items-center gap-1">
-                                            {/* Type Icon/Label */}
-                                            {ann.targetAudience.type === 'School' ? (
-                                                <span className="text-blue-600">
-                                                    {ann.targetAudience.schoolId?.name || 'Specific School'}
+                                        {(() => {
+                                            const targetDisplay = formatTargetAudienceDisplay(ann.targetAudience, { schools, subjects });
+                                            return (
+                                                <span className="bg-gray-100 px-2 py-1 rounded text-xs font-semibold inline-flex flex-wrap items-center gap-1">
+                                                    <span className={targetDisplay.isSchoolScoped ? 'text-blue-600' : 'text-gray-700'}>
+                                                        {targetDisplay.primaryText}
+                                                    </span>
+                                                    {targetDisplay.details.map((detail, idx) => (
+                                                        <React.Fragment key={idx}>
+                                                            <span className="text-gray-400">|</span>
+                                                            <span>{detail}</span>
+                                                        </React.Fragment>
+                                                    ))}
                                                 </span>
-                                            ) : 'Global'}
-
-                                            {/* Filters */}
-                                            {(ann.targetAudience.class || ann.targetAudience.subjectId) && (
-                                                <span className="text-gray-400">|</span>
-                                            )}
-
-                                            {ann.targetAudience.class && (
-                                                <span>Class {ann.targetAudience.class}</span>
-                                            )}
-
-                                            {ann.targetAudience.subjectId && (
-                                                <span className="text-gray-500">
-                                                    ({ann.targetAudience.subjectId.name || 'Subject'})
-                                                </span>
-                                            )}
-                                        </span>
+                                            );
+                                        })()}
                                     </td>
                                     <td className="px-6 py-4 whitespace-nowrap">
-                                        {ann.priority === 'Important' ? (
+                                        {ann.priority === 'Urgent' ? (
+                                            <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-red-100 text-red-800">
+                                                Urgent
+                                            </span>
+                                        ) : ann.priority === 'Important' ? (
                                             <span className="px-2 inline-flex text-xs leading-5 font-semibold rounded-full bg-amber-100 text-amber-800">
                                                 Important
                                             </span>
@@ -368,6 +406,7 @@ const AdminAnnouncementsPage = () => {
                     {announcements.length === 0 && !loading && (
                         <div className="p-8 text-center text-gray-500">No announcements found.</div>
                     )}
+                    </div>
                 </div>
             ) : (
                 // LIVE SESSIONS TABLE
@@ -526,18 +565,43 @@ const AdminAnnouncementsPage = () => {
                                 </div>
                             )}
 
-                            <div className="grid grid-cols-2 gap-4">
+                            <div className="space-y-4">
                                 {activeTab === 'announcements' && (
-                                    <div>
-                                        <label className="block text-sm font-medium text-gray-700">Priority</label>
-                                        <select
-                                            className="mt-1 w-full p-2 border border-gray-300 rounded-md"
-                                            value={formData.priority}
-                                            onChange={e => setFormData({ ...formData, priority: e.target.value })}
-                                        >
-                                            <option value="Normal">Normal</option>
-                                            <option value="Important">Important</option>
-                                        </select>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700">Priority</label>
+                                            <select
+                                                className="mt-1 w-full p-2 border border-gray-300 rounded-md"
+                                                value={formData.priority}
+                                                onChange={e => setFormData({ ...formData, priority: e.target.value })}
+                                            >
+                                                <option value="Normal">Normal</option>
+                                                <option value="Important">Important</option>
+                                                <option value="Urgent">Urgent</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="block text-sm font-medium text-gray-700">
+                                                Expires At (Optional, IST)
+                                            </label>
+                                            <div className="mt-1 flex gap-2">
+                                                <input
+                                                    type="datetime-local"
+                                                    className="w-full p-2 border border-gray-300 rounded-md text-sm"
+                                                    value={formData.expiresAt}
+                                                    onChange={e => setFormData({ ...formData, expiresAt: e.target.value })}
+                                                />
+                                                {formData.expiresAt && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setFormData({ ...formData, expiresAt: '' })}
+                                                        className="px-2 py-1 text-xs text-gray-500 hover:text-gray-800 border border-gray-300 rounded-md"
+                                                    >
+                                                        Clear
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
                                     </div>
                                 )}
 
@@ -545,7 +609,25 @@ const AdminAnnouncementsPage = () => {
                                     <h3 className="text-sm font-semibold text-gray-900">Target Audience</h3>
 
                                     {/* 1. School Scope */}
-                                    {!isTeacher && (
+                                    {!isTeacher && isSchoolAdmin && (
+                                        <div className="grid grid-cols-1 gap-1">
+                                            <label className="block text-xs font-medium text-gray-700">School Scope</label>
+                                            {ownSchool ? (
+                                                <div className="w-full p-2 border border-blue-200 rounded-md text-sm bg-blue-50 text-blue-900 font-medium">
+                                                    {ownSchool.name}
+                                                    {ownSchool.schoolCode && ownSchool.schoolCode !== 'N/A' && ownSchool.schoolCode.toLowerCase() !== 'n/a'
+                                                        ? ` (${ownSchool.schoolCode})`
+                                                        : ''}
+                                                </div>
+                                            ) : (
+                                                <div className="w-full p-2 border border-red-200 rounded-md text-sm bg-red-50 text-red-700">
+                                                    No active registered school assigned to your account.
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    {!isTeacher && !isSchoolAdmin && (
                                         <div className="grid grid-cols-1 gap-2">
                                             <label className="block text-xs font-medium text-gray-700">School Scope</label>
                                             <div className="flex gap-4">
@@ -588,29 +670,50 @@ const AdminAnnouncementsPage = () => {
                                     {/* 2. Class & Subject Filters (Composable) */}
                                     <div className="grid grid-cols-2 gap-4">
                                         <div>
-                                            <label className="block text-xs font-medium text-gray-700 mb-1">Class Filter (Optional)</label>
+                                            <label className="block text-xs font-medium text-gray-700 mb-1">
+                                                {isTeacher ? 'Class (Required)' : 'Class Filter (Optional)'}
+                                            </label>
                                             <select
                                                 className="w-full p-2 border border-gray-300 rounded-md text-sm"
                                                 value={formData.targetClass}
+                                                required={isTeacher}
                                                 onChange={e => setFormData({ ...formData, targetClass: e.target.value })}
                                             >
-                                                <option value="">All Classes</option>
-                                                {[6, 7, 8, 9, 10].map(c => <option key={c} value={c}>Class {c}</option>)}
+                                                {isTeacher ? (
+                                                    <option value="">-- Select Class --</option>
+                                                ) : (
+                                                    <option value="">All Classes</option>
+                                                )}
+                                                {allowedClassOptions.map(c => (
+                                                    <option key={c} value={String(c)}>Class {c}</option>
+                                                ))}
                                             </select>
                                         </div>
 
                                         <div>
-                                            <label className="block text-xs font-medium text-gray-700 mb-1">Subject Filter (Optional)</label>
+                                            <label className="block text-xs font-medium text-gray-700 mb-1">
+                                                {isTeacher ? 'Subject (Required)' : 'Subject Filter (Optional)'}
+                                            </label>
                                             <select
                                                 className="w-full p-2 border border-gray-300 rounded-md text-sm"
                                                 value={formData.targetSubjectId}
-                                                onChange={e => setFormData({ ...formData, targetSubjectId: e.target.value })}
+                                                required={isTeacher}
+                                                onChange={e => handleSubjectChange(e.target.value)}
                                             >
-                                                <option value="">All Subjects</option>
-                                                {subjects.map(sub => (
+                                                {isTeacher ? (
+                                                    <option value="">-- Select Subject --</option>
+                                                ) : (
+                                                    <option value="">All Subjects</option>
+                                                )}
+                                                {availableSubjects.map(sub => (
                                                     <option key={sub._id} value={sub._id}>{sub.name}</option>
                                                 ))}
                                             </select>
+                                            {isTeacher && availableSubjects.length === 0 && (
+                                                <p className="mt-1 text-xs text-red-600">
+                                                    No assigned subjects found for your account.
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
                                 </div>

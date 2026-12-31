@@ -1,5 +1,6 @@
 import React from 'react';
 import { Eye, Archive, Copy, CheckCircle, AlertTriangle, XCircle } from 'lucide-react';
+import { formatExamScheduledDateTimeIST } from '../../utils/dateUtils';
 
 const ExamTable = ({ exams, onAction }) => {
     const getStatusBadge = (exam) => {
@@ -66,8 +67,8 @@ const ExamTable = ({ exams, onAction }) => {
                                         <span className="text-gray-400">{exam.scopes?.medium?.join(', ')}</span>
                                     </div>
                                 </td>
-                                <td className="px-6 py-4">
-                                    {new Date(exam.formattedStartTime || exam.createdAt).toLocaleDateString()} {/* Assuming start time field */}
+                                <td className="px-6 py-4 whitespace-nowrap">
+                                    {formatExamScheduledDateTimeIST(exam.startTime)}
                                 </td>
                                 <td className="px-6 py-4">
                                     {getStatusBadge(exam)}

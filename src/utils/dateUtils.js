@@ -123,3 +123,84 @@ export function formatExamMonthYear(dateInput) {
 
     return monthYearFormatter.format(date);
 }
+
+/**
+ * Resolves a calendar date key (YYYY-MM-DD) in Asia/Kolkata (IST),
+ * keeping date-only filter inputs ("YYYY-MM-DD") exact in IST regardless of browser timezone.
+ * @param {string|Date|null|undefined} dateInput
+ * @returns {string} "YYYY-MM-DD" in IST or empty string if missing/invalid
+ */
+export function toISTDateKey(dateInput) {
+    if (!dateInput) return '';
+
+    if (typeof dateInput === 'string') {
+        const trimmed = dateInput.trim();
+        if (!trimmed) return '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+            const [y, m, d] = trimmed.split('-').map(Number);
+            const utcCheck = new Date(Date.UTC(y, m - 1, d));
+            if (
+                utcCheck.getUTCFullYear() === y &&
+                utcCheck.getUTCMonth() === m - 1 &&
+                utcCheck.getUTCDate() === d
+            ) {
+                return trimmed;
+            }
+            return '';
+        }
+    }
+
+    const date = new Date(dateInput);
+    if (isNaN(date.getTime())) return '';
+
+    const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: SCHOOL_TIMEZONE,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(date);
+
+    const map = {};
+    for (const p of parts) {
+        map[p.type] = p.value;
+    }
+    return `${map.year}-${map.month}-${map.day}`;
+}
+
+/**
+ * Returns true when an exam timestamp falls on the given IST calendar date filter ("YYYY-MM-DD").
+ */
+export function matchesISTDateFilter(examDateInput, filterDateInput) {
+    if (!filterDateInput) return true;
+    const filterKey = toISTDateKey(filterDateInput);
+    if (!filterKey) return false;
+    const examKey = toISTDateKey(examDateInput);
+    if (!examKey) return false;
+    return examKey === filterKey;
+}
+
+/**
+ * Formats an exam's scheduled startTime in Asia/Kolkata (IST) for table display.
+ * Never falls back to createdAt; returns 'Unscheduled' when startTime is absent or invalid.
+ * @param {string|Date|null|undefined} startTimeInput
+ * @returns {string}
+ */
+export function formatExamScheduledDateTimeIST(startTimeInput) {
+    if (!startTimeInput) return 'Unscheduled';
+    const date = new Date(startTimeInput);
+    if (isNaN(date.getTime())) return 'Unscheduled';
+
+    const formatted = new Intl.DateTimeFormat('en-IN', {
+        timeZone: SCHOOL_TIMEZONE,
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+    })
+        .format(date)
+        .replace(/\b(am|pm)\b/gi, (m) => m.toUpperCase());
+
+    return `${formatted} IST`;
+}
